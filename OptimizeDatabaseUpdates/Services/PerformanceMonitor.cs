@@ -44,13 +44,15 @@ namespace OptimizeDatabaseUpdates.Services
 
                 if (plan?.FirstOrDefault()?.Plan != null)
                 {
-                    analysis.ExecutionTimeMs = plan.First().ExecutionTime;
-                    analysis.PlanningTimeMs = plan.First().PlanningTime;
-                    analysis.RowsScanned = (long?)plan.First().Plan.PlanRows ?? 0;
-                    analysis.UsedIndex = plan.First().Plan.NodeType?.Contains("Index") ?? false;
+                    var firstPlan = plan.First();
+                    var node = firstPlan.Plan!;
+                    analysis.ExecutionTimeMs = firstPlan.ExecutionTime;
+                    analysis.PlanningTimeMs = firstPlan.PlanningTime;
+                    analysis.RowsScanned = (long?)node.PlanRows ?? 0;
+                    analysis.UsedIndex = node.NodeType?.Contains("Index") ?? false;
 
                     // 生成简化的执行计划描述
-                    analysis.SummaryPlan = GenerateSummaryPlan(plan.First().Plan!);
+                    analysis.SummaryPlan = GenerateSummaryPlan(node);
                 }
 
                 // 获取查询的统计信息

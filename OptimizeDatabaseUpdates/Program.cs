@@ -1,6 +1,8 @@
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using OptimizeDatabaseUpdates.Data;
 using OptimizeDatabaseUpdates.Repositories;
 using OptimizeDatabaseUpdates.Services;
 using Spectre.Console;
@@ -17,9 +19,30 @@ class Program
             .AddJsonFile("appsettings.json", optional: false)
             .Build();
 
+        var connectionString = configuration.GetConnectionString("PostgresConnection")
+            ?? throw new InvalidOperationException("Connection string not found");
+
         var services = new ServiceCollection();
         services.AddSingleton<IConfiguration>(configuration);
+        services.Configure<BulkUpdateConfiguration>(
+            configuration.GetSection("BulkUpdateSettings"));
+        services.AddSingleton(_ => new BulkUpdateConfiguration());
+
         services.AddSingleton<IProductRepository, ProductRepository>();
+
+        services.AddDbContext<AppDbContext>(options =>
+        {
+            options.UseNpgsql(connectionString, npgsqlOptions =>
+            {
+                npgsqlOptions.CommandTimeout(60);
+                npgsqlOptions.EnableRetryOnFailure(3);
+                npgsqlOptions.MaxBatchSize(100); // EF Core 批处理大小
+            });
+        });
+
+        // 注册 EF Core 仓库
+        services.AddSingleton<IEfCoreProductRepository, EfCoreProductRepository>();
+
         services.AddLogging(builder =>
         {
             builder.AddConsole();
@@ -36,6 +59,11 @@ class Program
 
         try
         {
+            // 确保数据库已创建
+            using var scope = serviceProvider.CreateScope();
+            var context = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await context.Database.EnsureCreatedAsync();
+
             // 运行基准测试
             await benchmarkService.RunAllBenchmarksAsync();
 

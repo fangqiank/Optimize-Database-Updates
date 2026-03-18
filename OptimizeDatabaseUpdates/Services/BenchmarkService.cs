@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using OptimizeDatabaseUpdates.Models;
 using OptimizeDatabaseUpdates.Repositories;
 using Spectre.Console;
@@ -8,6 +9,7 @@ namespace OptimizeDatabaseUpdates.Services
 {
     public class BenchmarkService(
         IProductRepository repository,
+        IEfCoreProductRepository efCoreRepository,
         IConfiguration configuration
         )
     {
@@ -307,11 +309,15 @@ namespace OptimizeDatabaseUpdates.Services
             AnsiConsole.WriteLine();
 
             var testProducts = await GenerateTestUpdatesAsync(recordCount);
+            var smallBatch = testProducts.Take(100).ToList();
+            var mediumBatch = testProducts.Take(1000).ToList();
 
-            // 单条更新 (只测试100条)
+            await repository.ResetTestDataAsync();
+
+            // 单条更新
             var result1 = await RunBenchmarkAsync("单条更新", "更新策略", async () =>
             {
-                foreach (var product in testProducts.Take(100))
+                foreach (var product in smallBatch)
                 {
                     await repository.UpdateSingleAsync(product);
                 }
@@ -321,43 +327,87 @@ namespace OptimizeDatabaseUpdates.Services
 
             await repository.ResetTestDataAsync();
 
+            // 测试2：EF Core 自动批处理 (SaveChanges)
+            var result2 = await RunBenchmarkAsync("EF Core 自动批处理", "更新策略", async () =>
+            {
+                await efCoreRepository.UpdateWithEfCoreBatchingAsync(mediumBatch);
+            }, 1000);
+            _results.Add(result2);
+            ShowBenchmarkProgress("EF Core 自动批处理", result2.ElapsedMs);
+
+            // 重置数据
+            await repository.ResetTestDataAsync();
+
+            // 测试3：EF Core ExecuteUpdate (无实体加载)
+            var result3 = await RunBenchmarkAsync("EF Core ExecuteUpdate", "更新策略", async () =>
+            {
+                await efCoreRepository.UpdateWithEfCoreExecuteUpdateAsync(mediumBatch);
+            }, 1000);
+            _results.Add(result3);
+            ShowBenchmarkProgress("EF Core ExecuteUpdate", result3.ElapsedMs);
+
+            // 重置数据
+            await repository.ResetTestDataAsync();
+
+            // 测试9：EF Core ExecuteUpdate (使用 Dictionary 映射)
+            var result9 = await RunBenchmarkAsync("EF Core ExecuteUpdate With Map", "更新策略", async () =>
+            {
+                await efCoreRepository.BulkUpdateProductsWithMapAsync(mediumBatch);
+            }, 1000);
+            _results.Add(result9);
+            ShowBenchmarkProgress("EF Core ExecuteUpdate With Map", result9.ElapsedMs);
+
+            // 重置数据
+            await repository.ResetTestDataAsync();
+
+            // 测试4：EF Core 原始 SQL
+            var result4 = await RunBenchmarkAsync("EF Core RawSQL", "更新策略", async () =>
+            {
+                await efCoreRepository.UpdateWithEfCoreRawSqlAsync(mediumBatch);
+            }, 1000);
+            _results.Add(result4);
+            ShowBenchmarkProgress("EF Core RawSQL", result4.ElapsedMs);
+
+            // 重置数据
+            await repository.ResetTestDataAsync();
+
             // 循环更新
-            var result2 = await RunBenchmarkAsync("循环更新 (Naive)", "更新策略", async () =>
+            var result5 = await RunBenchmarkAsync("循环更新 (Naive)", "更新策略", async () =>
             {
                 await repository.UpdateNaiveAsync(testProducts.Take(500));
             }, 500);
-            _results.Add(result2);
-            ShowBenchmarkProgress("循环更新", result2.ElapsedMs);
+            _results.Add(result5);
+            ShowBenchmarkProgress("循环更新", result5.ElapsedMs);
 
             await repository.ResetTestDataAsync();
 
             // Dapper VALUES
-            var result3 = await RunBenchmarkAsync("Dapper VALUES", "更新策略", async () =>
+            var result6 = await RunBenchmarkAsync("Dapper VALUES", "更新策略", async () =>
             {
-                await repository.UpdateWithDapperValuesAsync(testProducts.Take(1000));
+                await repository.UpdateWithDapperValuesAsync(mediumBatch);
             }, 1000);
-            _results.Add(result3);
-            ShowBenchmarkProgress("Dapper VALUES", result3.ElapsedMs);
+            _results.Add(result6);
+            ShowBenchmarkProgress("Dapper VALUES", result6.ElapsedMs);
 
             await repository.ResetTestDataAsync();
 
             // PostgreSQL UNNEST
-            var result4 = await RunBenchmarkAsync("PostgreSQL UNNEST", "更新策略", async () =>
+            var result7 = await RunBenchmarkAsync("PostgreSQL UNNEST", "更新策略", async () =>
             {
-                await repository.UpdateWithUnnestAsync(testProducts.Take(1000));
+                await repository.UpdateWithUnnestAsync(mediumBatch);
             }, 1000);
-            _results.Add(result4);
-            ShowBenchmarkProgress("UNNEST", result4.ElapsedMs);
+            _results.Add(result7);
+            ShowBenchmarkProgress("UNNEST", result7.ElapsedMs);
 
             await repository.ResetTestDataAsync();
 
             // UNNEST 分批处理
-            var result5 = await RunBenchmarkAsync("UNNEST 分批处理", "更新策略", async () =>
+            var result8 = await RunBenchmarkAsync("UNNEST 分批处理", "更新策略", async () =>
             {
                 await repository.UpdateWithUnnestBatchedAsync(testProducts.Take(10000), 2000);
             }, 10000);
-            _results.Add(result5);
-            ShowBenchmarkProgress("UNNEST 分批", result5.ElapsedMs);
+            _results.Add(result8);
+            ShowBenchmarkProgress("UNNEST 分批", result8.ElapsedMs);
         }
 
         private void ShowBenchmarkProgress(string name, long elapsedMs)
@@ -394,9 +444,12 @@ namespace OptimizeDatabaseUpdates.Services
             Func<Task> testAction,
             int? recordCount = null)
         {
-            // 预热
+            // 预热：使用小数据集预热JIT和缓存
+            // 不重置数据，直接进行实际测试（测试热缓存性能）
             await testAction();
-            await repository.ResetTestDataAsync();
+
+            // 短暂等待，确保上一个操作的写入完成
+            await Task.Delay(50);
 
             var stopwatch = Stopwatch.StartNew();
             var memoryBefore = GC.GetTotalMemory(true);
